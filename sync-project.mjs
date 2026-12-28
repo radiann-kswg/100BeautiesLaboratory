@@ -1,11 +1,11 @@
-// 百花繚乱研究所 Project #2 専用。引数なしは照合のみ。公開 CI では実行しない。
+// 百花繚乱研究所 Project #2 専用。引数なしは照合のみ。Actions の入口は project-actions.mjs。
 // --check-status は Chrome 反映前の再照合。--record は一致した状態だけを次回の基準にする。
 // --sync-status は API で Status だけを反映する場合。--apply は案件登録・復帰専用。
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const projectId = "PVT_kwHOBDTrAc4BvxMj";
 const owner = "radiann-kswg";
@@ -605,5 +605,8 @@ function main(args) {
   else if (sync && statusSync.changes.length) process.exitCode = 4;
   else if (daily && (result.daily.incomplete || result.daily.duplicateTitles || result.daily.missingViews.length)) process.exitCode = 3;
 }
-try { main(process.argv.slice(2)); }
-catch (err) { console.error(err.message); process.exitCode = 1; }
+export {projectId, inspect, attach, syncOne, readPair, readState, encodeState};
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try { main(process.argv.slice(2)); }
+  catch (err) { console.error(err.message); process.exitCode = 1; }
+}

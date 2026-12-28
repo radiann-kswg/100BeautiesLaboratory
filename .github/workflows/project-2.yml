@@ -1,0 +1,41 @@
+name: Project 2 sync
+on:
+  schedule:
+    - cron: '7 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'verify = 保存記録の検査 / check = 読み取りのみ / apply = 実際に同期'
+        required: true
+        type: choice
+        default: check
+        options: [verify, check, apply]
+
+permissions: {}
+concurrency:
+  group: project-2-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'radiann-kswg/100BeautiesLaboratory' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # 暗号化された一致点の更新専用
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Offline checks
+        run: |
+          node --version
+          node sync-project.mjs --test
+          node --test project-actions.test.mjs
+      - name: Check or sync Project 2
+        env:
+          SYNC_MODE: ${{ inputs.mode }}
+          GH_TOKEN: ${{ secrets.PROJECT_SYNC_TOKEN }}
+          PROJECT_SYNC_KEY: ${{ secrets.PROJECT_SYNC_KEY }}
+          STATE_TOKEN: ${{ github.token }}
+        run: node project-actions.mjs
