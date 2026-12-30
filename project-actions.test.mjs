@@ -41,6 +41,14 @@ test("登録と復帰を先に行い、再照合して片側だけを同期し�
   assert.deepEqual(order,["add","restore","project","issue"]);
 });
 
+test("登録・復帰が残ったら、停止前に件数の内訳だけをログへ残す",()=>{
+  const lines=[];
+  const stuck={...result,pending:[{action:"add"},{action:"restore"}]};
+  const ops={...fake,inspect:()=>stuck,log:x=>lines.push(x),attach:()=>false};
+  assert.throws(()=>reconcile(state,true,ops),/pending/);
+  assert(lines.some(x=>x==="Pending remains: total=2 add=1 restore=1 attachFailed=2"));
+});
+
 test("競合の一致点は維持して報告し、台帳に書き込まない",()=>{
   const held={...result,statusSync:{...result.statusSync,held:[{}]}};
   const r=reconcile(state,true,{...fake,inspect:()=>held});

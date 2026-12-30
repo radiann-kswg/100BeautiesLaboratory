@@ -65,14 +65,22 @@ export function reconcile(state, apply, ops=live) {
   let added=0, restored=0, toIssue=0, toProject=0;
   if (apply) {
     assert(r.writable,"project access");
+    let attachFailed=0;
     for (const item of pending) {
       ops.current();
       if (ops.attach(item,state)) {
         if (item.action==="restore") restored++;
         else added++;
-      }
+      } else attachFailed++;
     }
     if (pending.length) r=scan();
+    if (r.pending.length) {
+      // 公開ログは件数だけの原則は維持し、内訳（追加／復帰／適用失敗）だけを残す。
+      ops.log("Pending remains: total="+r.pending.length
+        +" add="+r.pending.filter(x=>x.action==="add").length
+        +" restore="+r.pending.filter(x=>x.action==="restore").length
+        +" attachFailed="+attachFailed);
+    }
     assert(!r.pending.length,"pending");
     const changes=r.statusSync.changes;
     for (const change of changes) {
@@ -130,8 +138,14 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
   try { main(); }
   catch (err) {
     // gh の応答、本文、コマンド引数、環境変数を出力しない。
-    const reason = /^(card conflict|project access|pending|new changes|main changed|token scopes)$/.test(err.message)
-      ? err.message : "check credentials, API, project configuration or encrypted baseline";
+    // sync-project 側で安全な分類に変換済みの文言と、再照合を求める内部文言だけは通し、
+    // それ以外は従来どおり汎用文に置き換える。
+    const message = String(err?.message ?? "");
+    const safe = message.length<=200 && (
+      /^(card conflict|project access|pending|new changes|main changed|token scopes)$/.test(message)
+      || /失敗（(権限不足|利用制限|認証エラー|クエリ不整合|通信または応答エラー)）/.test(message)
+      || /再照合(してください|が必要です)/.test(message));
+    const reason = safe ? message : "check credentials, API, project configuration or encrypted baseline";
     console.error("::error::Project #2 sync stopped: "+reason+". Recheck before retrying.");
     process.exitCode=1;
   }
