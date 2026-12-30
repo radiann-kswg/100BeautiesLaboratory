@@ -50,38 +50,81 @@ function save(previous, state, key) {
   assert(check.sha === result.content.sha && isDeepStrictEqual(check.state,state));
 }
 
-const live = {inspect,attach,readPair,syncOne,current,log:console.log};
+// 各走査の待ち時間。同期 CLI のため、待機中に別の操作を走らせない。
+const delays = [2000, 5000, 10000];
+function wait(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
+}
+const live = {inspect,attach,readPair,syncOne,current,log:console.log,wait};
 function count(label,items) { return label+"="+items.length; }
 
-export function reconcile(state, apply, ops=live) {
-  // 追加前・変更直前・変更後に再取得し、古い候補や応答不明の操作を再送しない。
-  const scan = () => {
-    const r = ops.inspect(state,true);
-    assert(!r.conflicts.length,"card conflict");
-    return r;
-  };
-  let r = scan();
-  const pending = r.pending;
-  let added=0, restored=0, toIssue=0, toProject=0;
-  if (apply) {
-    assert(r.writable,"project access");
-    let attachFailed=0;
-    for (const item of pending) {
-      ops.current();
-      if (ops.attach(item,state)) {
-        if (item.action==="restore") restored++;
-        else added++;
-      } else attachFailed++;
+const temporaryReads = new Set([
+  "GitHub 読み取り失敗（通信または応答エラー）。再照合が必要です",
+  "取得中に一覧が変化しました",
+  "取得漏れまたは重複"
+]);
+
+// 再試行の境界は読み取りだけ。登録・復帰・Status 更新や保存を再送しない。
+function scanProject({state,apply,ops,written,skipped,phase}) {
+  let retries=0;
+  function retry(reason) {
+    if (retries===delays.length) return false;
+    const ms=delays[retries++];
+    ops.log("Project read retry: reason="+reason+" attempt="+retries+" waitMs="+ms+" phase="+phase);
+    ops.wait(ms);
+    if (apply) ops.current();
+    return true;
+  }
+  for (;;) {
+    let r;
+    try { r=ops.inspect(state,phase!=="beforeAttach"); }
+    catch (err) {
+      if (!temporaryReads.has(err.message) || !retry("read")) throw err;
+      continue;
     }
-    if (pending.length) r=scan();
-    if (r.pending.length) {
-      // 公開ログは件数だけの原則は維持し、内訳（追加／復帰／適用失敗）だけを残す。
+    if (apply) assert(r.writable,"project access");
+    // 追加直後はカードがまだ見えない、または既定 Status の反映前のことがある。
+    // 今回書き込んだ対象だけを待ち、別カードの競合や候補の変化は即時停止する。
+    assert(r.conflicts.every(url=>written.has(url)),"card conflict");
+    let waiting=false;
+    for (const item of r.pending) {
+      if (!written.has(item.url)) continue;
+      assert(isDeepStrictEqual(item,written.get(item.url)),"candidate changed");
+      waiting=true;
+    }
+    if (r.conflicts.length) {
+      if (retry("card")) continue;
+      throw new Error("card conflict");
+    }
+    if (waiting && retry("pending")) continue;
+    // 次の候補の直前照合では、まだ処理していない分は残っていてよい。
+    if (waiting || (phase==="afterAttach" && r.pending.length)) {
       ops.log("Pending remains: total="+r.pending.length
         +" add="+r.pending.filter(x=>x.action==="add").length
         +" restore="+r.pending.filter(x=>x.action==="restore").length
-        +" attachFailed="+attachFailed);
+        +" attachFailed="+skipped);
+      throw new Error("pending");
     }
-    assert(!r.pending.length,"pending");
+    return r;
+  }
+}
+
+export function reconcile(state, apply, ops=live) {
+  const written=new Map();
+  let added=0, restored=0, toIssue=0, toProject=0, skipped=0;
+  const scan = phase => scanProject({state,apply,ops,written,skipped,phase});
+  let r = scan("initial");
+  const pending = r.pending;
+  if (apply) {
+    for (const item of pending) {
+      ops.current();
+      if (ops.attach(item,state,()=>scan("beforeAttach"))) {
+        written.set(item.url,item);
+        if (item.action==="restore") restored++;
+        else added++;
+      } else skipped++; // 直前の照合で対象外になった件数。従来のログ名を維持する。
+    }
+    if (pending.length) r=scan("afterAttach");
     const changes=r.statusSync.changes;
     for (const change of changes) {
       ops.current();
@@ -90,7 +133,7 @@ export function reconcile(state, apply, ops=live) {
         else toProject++;
       }
     }
-    if (changes.length) r=scan();
+    if (changes.length) r=scan("afterSync");
     assert(!r.pending.length && !r.statusSync.changes.length,"new changes");
   } else {
     for (const change of r.statusSync.changes) ops.readPair(change);
@@ -105,6 +148,24 @@ export function reconcile(state, apply, ops=live) {
     "draftsChanged="+(state.daily.draftHash!==daily.draftHash)].join(" "));
   const alert = s.held.length || daily.incomplete || daily.duplicateTitles || daily.missingViews.length;
   return {alert:!!alert, next:compact({...state, statusBase:s.nextBase,archivedClosed:r.archivedClosed,daily})};
+}
+
+// 既知の固定文言だけを公開可能にする。API 応答や引数を含む例外は通さない。
+export function publicReason(err) {
+  const message=String(err?.message??"");
+  if (/^(card conflict|candidate changed|project access|pending|new changes|main changed|token scopes)$/.test(message)
+      || /^(GitHub 読み取り|Project 更新)失敗（(権限不足|利用制限|認証エラー|クエリ不整合|通信または応答エラー)）。再照合が必要です$/.test(message)
+      || /^(適用結果が不明です|同期直前に変更がありました|(?:Issue|Project) Status 更新の応答が不明です)。再照合してください$/.test(message)
+      || temporaryReads.has(message)) return message;
+  const known=new Map([
+    ["適用直前に候補が変化しました","candidate changed"],
+    ["権限不足または案件の状態に矛盾があります","project access or card conflict"],
+    ["GitHub の応答が不完全です","incomplete API response"],
+    ["確認中に元案件が変化しました","source changed"],
+    ["閲覧不能または重複カードがあります","unavailable or duplicate card"],
+    ["Status 更新後の照合に失敗しました","status verification"]
+  ]);
+  return known.get(message)??"check credentials, API, project configuration or encrypted baseline";
 }
 
 function main() {
@@ -137,15 +198,7 @@ function main() {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
   try { main(); }
   catch (err) {
-    // gh の応答、本文、コマンド引数、環境変数を出力しない。
-    // sync-project 側で安全な分類に変換済みの文言と、再照合を求める内部文言だけは通し、
-    // それ以外は従来どおり汎用文に置き換える。
-    const message = String(err?.message ?? "");
-    const safe = message.length<=200 && (
-      /^(card conflict|project access|pending|new changes|main changed|token scopes)$/.test(message)
-      || /失敗（(権限不足|利用制限|認証エラー|クエリ不整合|通信または応答エラー)）/.test(message)
-      || /再照合(してください|が必要です)/.test(message));
-    const reason = safe ? message : "check credentials, API, project configuration or encrypted baseline";
+    const reason = publicReason(err);
     console.error("::error::Project #2 sync stopped: "+reason+". Recheck before retrying.");
     process.exitCode=1;
   }
