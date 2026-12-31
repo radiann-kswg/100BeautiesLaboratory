@@ -30,13 +30,10 @@ const allowed = new Map([
   ["R_kgDOTXFbIg", "100BeautiesLab-CharacterVRMs"],
   ["R_kgDOTSa7Ng", "APHRNTs_100"],
   ["R_kgDOSuj8yw", "100BeautiesLab_GeneratorsAI"],
-  ["R_kgDOStXV8w", "ShauErRider-HTML_CSS"],
-  ["R_kgDOStWyLg", "SeventyEight-HTML_CSS"],
   ["R_kgDOSm6NVA", "NumberTales-MisskeyAIBot"],
   ["R_kgDOSghL3A", "100BeautiesLab_CreationsAI"],
   ["R_kgDOQQRdbA", "RadianNs_WebSite"],
   ["R_kgDOLwbyKg", "100BeautiesLab_CreationsDB"],
-  ["R_kgDOJ0NduA", "NumberTales-HTML_CSS"],
   ["R_kgDOHkNYJg", "NTsWallpaperEngine"],
   ["R_kgDOHeAMiQ", "Plus-Minus-NumberTales"],
 ]);
@@ -104,6 +101,9 @@ function collect(first, more) {
   return result;
 }
 
+// 非公開の連携先は対象外で、名前も識別子もここに載せない。公開側の構成が変われば checkRepos で止まる。
+const publicOnly = repos => repos.filter(r => r?.visibility === "PUBLIC");
+
 function checkRepos(repos) {
   assert(repos.length === allowed.size && new Set(repos.map(r => r.id)).size === allowed.size, "連携先の構成が変わりました");
   for (const r of repos) {
@@ -129,6 +129,7 @@ function board(daily) {
     const p = user?.projectV2;
     assert(viewer.login === owner && p?.id === projectId && p.public && !p.closed, "アカウントか Project の状態が変わりました");
     assert(!p.repositories.pageInfo.hasNextPage && p.repositories.totalCount === p.repositories.nodes.length, "連携先を取得できません");
+    p.repositories.nodes = publicOnly(p.repositories.nodes);
     checkRepos(p.repositories.nodes);
     return p;
   };
@@ -284,8 +285,8 @@ function readPair(candidate, send = query) {
   }`, {id:candidate.item});
   const p = user?.projectV2, issue = node?.content;
   assert(viewer.login === owner && p?.id === projectId && p.public && !p.closed &&
-    p.viewerCanUpdate && p.repositories.totalCount === allowed.size, "Project の構成か更新権限が変化しました");
-  checkRepos(p.repositories.nodes);
+    p.viewerCanUpdate && p.repositories.totalCount === p.repositories.nodes.length, "Project の構成か更新権限が変化しました");
+  checkRepos(publicOnly(p.repositories.nodes));
   assert(node?.project.id === projectId && node.id === candidate.item && node.type === "ISSUE" &&
     !node.isArchived && issue?.id === candidate.id && issue.url === candidate.url &&
     issue.repository.id === candidate.repo && typeof issue.body === "string" && !issue.closed, "同期対象が変化しました");
@@ -383,7 +384,7 @@ function attach(candidate, previous, refresh = inspect, send = query) {
 }
 
 function selfTest() {
-  assert.equal(allowed.size,19);
+  assert.equal(allowed.size,16);
   assert.equal(allowed.get("R_kgDOWkR3qA"),"100BeautiesLaboratory");
   const savedBase = {projectId, statusBase:{I_test:{item:"PVTI_test",option:stages[0].option}}};
   const raw = encodeState(savedBase);
@@ -459,6 +460,7 @@ function selfTest() {
   assert.throws(()=>checkRepos([{...repos[0],nameWithOwner:owner+"/other"},...repos.slice(1)]),/名前/);
   assert.throws(()=>checkRepos(repos.slice(1)),/連携先/);
   assert.throws(()=>checkRepos([{...repos[0],visibility:"PRIVATE"},...repos.slice(1)]),/公開範囲/);
+  checkRepos(publicOnly([...repos,{id:"new",visibility:"PRIVATE"}]));
   const one = {nodes:[{id:"a"}],totalCount:2,pageInfo:{hasNextPage:true,endCursor:"c"}};
   assert.throws(()=>collect(one,()=>one),/ページ送り/);
   assert.equal(collect(one,()=>({...one,nodes:[{id:"b"}],pageInfo:{hasNextPage:false}})).length,2);
