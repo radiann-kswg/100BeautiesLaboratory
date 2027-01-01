@@ -101,15 +101,29 @@ function collect(first, more) {
   return result;
 }
 
-// 非公開の連携先は対象外で、名前も識別子もここに載せない。公開側の構成が変われば checkRepos で止まる。
+// 非公開の連携先は対象外で、名前も識別子もここに載せない。
 const publicOnly = repos => repos.filter(r => r?.visibility === "PUBLIC");
 
-function checkRepos(repos) {
-  assert(repos.length === allowed.size && new Set(repos.map(r => r.id)).size === allowed.size, "連携先の構成が変わりました");
+// 連携先を公開中と対象外に分ける。対象外は Private 化か取得不能で、両者の区別はつかない。
+// 未知の識別子は構成の変化として止め、公開中の連携先の名前の変化も止める。
+function splitRepos(repos) {
+  assert(repos.every(r => r?.id && allowed.has(r.id)) && new Set(repos.map(r => r.id)).size === repos.length,
+    "連携先の構成が変わりました");
+  const active = [], excluded = new Set(allowed.keys());
   for (const r of repos) {
-    assert(allowed.has(r.id) && r.visibility === "PUBLIC" && r.nameWithOwner === owner + "/" + allowed.get(r.id),
-      "連携先の識別子・名前・公開範囲が変わりました");
+    if (r.visibility !== "PUBLIC") continue;
+    assert(r.nameWithOwner === owner + "/" + allowed.get(r.id), "連携先の識別子・名前・公開範囲が変わりました");
+    active.push(r);
+    excluded.delete(r.id);
   }
+  return {active, excluded};
+}
+
+// 取得した連携先がすべて公開中であることを要求する厳密な照合。途中での変化は止める。
+function checkRepos(repos) {
+  const {active, excluded} = splitRepos(repos);
+  assert(!excluded.size, "連携先の構成が変わりました");
+  return active;
 }
 
 function board(daily) {
@@ -129,14 +143,15 @@ function board(daily) {
     const p = user?.projectV2;
     assert(viewer.login === owner && p?.id === projectId && p.public && !p.closed, "アカウントか Project の状態が変わりました");
     assert(!p.repositories.pageInfo.hasNextPage && p.repositories.totalCount === p.repositories.nodes.length, "連携先を取得できません");
-    p.repositories.nodes = publicOnly(p.repositories.nodes);
-    checkRepos(p.repositories.nodes);
+    const split = splitRepos(p.repositories.nodes);
+    p.repositories.nodes = split.active;
+    p.excludedRepos = split.excluded;
     return p;
   };
   const first = load(null);
   const items = collect(first.items, c => load(c).items);
   assert(items.every(x => x.content?.id) && new Set(items.map(x => x.content.id)).size === items.length, "閲覧不能または重複カードがあります");
-  return {items, repos:first.repositories.nodes, writable:first.viewerCanUpdate, views:first.views, field:first.field};
+  return {items, repos:first.repositories.nodes, excluded:first.excludedRepos, writable:first.viewerCanUpdate, views:first.views, field:first.field};
 }
 
 function sources(repos) {
@@ -176,7 +191,7 @@ function reopenedAfterArchive(x, card, previous) {
   return when >= start && when > Date.parse(card.updatedAt);
 }
 
-function compare(items, rows, previous, reopened = reopenedAfterArchive) {
+function compare(items, rows, previous, reopened = reopenedAfterArchive, excluded = new Set()) {
   const pending = [], conflicts = [], archivedClosed = [];
   const index = new Map(items.filter(i => i.type !== "DRAFT_ISSUE").map(i => [i.content.id,i]));
   for (const x of rows) {
@@ -197,9 +212,12 @@ function compare(items, rows, previous, reopened = reopenedAfterArchive) {
       else conflicts.push(x.url); // 手動アーカイブの可能性
     } else if (!card.status || (card.status.name === "Done") !== x.closed) conflicts.push(x.url);
   }
-  // 連携外の既存カードは集計のみ。新たな同期対象にはしない。
-  assert([...index.values()].every(i => i.content.repository && !allowed.has(i.content.repository.id)), "元案件を取得できません");
-  return {pending, conflicts, archivedClosed, outside:index.size};
+  // 連携外と対象外の既存カードは集計のみ。新たな同期対象にはしない。
+  const left = [...index.values()];
+  assert(left.every(i => { const id = i.content.repository?.id; return id && (!allowed.has(id) || excluded.has(id)); }),
+    "元案件を取得できません");
+  const excludedCards = left.filter(i => excluded.has(i.content.repository.id)).length;
+  return {pending, conflicts, archivedClosed, outside:left.length - excludedCards, excludedCards};
 }
 
 // 時刻は再確認の手掛かりだけに使う。進捗の判断・チェックの変更はここでは行わない。
@@ -224,7 +242,7 @@ function progressReview(items, rows, previous, daily) {
 }
 
 // ステータスは更新日時に現れない変更があるため、毎回、両方の現在値を直接比較する。
-function statusPlan(boardState, rows, baseline = {}) {
+function statusPlan(boardState, rows, baseline = {}, excluded = new Set()) {
   const {field,items} = boardState;
   const changes = [], held = [], nextBase = {};
   let matched = 0;
@@ -235,6 +253,10 @@ function statusPlan(boardState, rows, baseline = {}) {
   for (const card of items) {
     if (card.type !== "ISSUE" || card.isArchived) continue;
     const issue = card.content, repo = issue.repository;
+    if (excluded.has(repo.id)) { // 対象外の連携先は同期せず、一致点だけを保持する。
+      if (baseline[issue.id]) nextBase[issue.id] = baseline[issue.id];
+      continue;
+    }
     if (!allowed.has(repo.id) || issue.closed) continue;
     const row = sources.get(issue.id);
     const url = "https://github.com/" + owner + "/" + allowed.get(repo.id) + "/issues/" + issue.number;
@@ -286,7 +308,7 @@ function readPair(candidate, send = query) {
   const p = user?.projectV2, issue = node?.content;
   assert(viewer.login === owner && p?.id === projectId && p.public && !p.closed &&
     p.viewerCanUpdate && p.repositories.totalCount === p.repositories.nodes.length, "Project の構成か更新権限が変化しました");
-  checkRepos(publicOnly(p.repositories.nodes));
+  assert(!splitRepos(p.repositories.nodes).excluded.has(candidate.repo), "同期対象が変化しました");
   assert(node?.project.id === projectId && node.id === candidate.item && node.type === "ISSUE" &&
     !node.isArchived && issue?.id === candidate.id && issue.url === candidate.url &&
     issue.repository.id === candidate.repo && typeof issue.body === "string" && !issue.closed, "同期対象が変化しました");
@@ -355,15 +377,15 @@ function catalog({items,views}) {
 
 function inspect(previous,daily) {
   const p = board(daily), rows = sources(p.repos);
-  const result = compare(p.items,rows,previous);
+  const result = compare(p.items,rows,previous,undefined,p.excluded);
   const open = rows.filter(x => !x.closed);
   const cards = p.items.filter(i => !i.isArchived && i.type !== "DRAFT_ISSUE");
-  const stats = {linked:p.repos.length,history:rows.length,openIssues:open.filter(x => x.kind === "issues").length,
+  const stats = {linked:p.repos.length,excludedPrivate:p.excluded.size,history:rows.length,openIssues:open.filter(x => x.kind === "issues").length,
     openPRs:open.filter(x => x.kind === "pullRequests").length, activeCards:cards.length,
-    featured:cards.filter(i => i.focus?.name === "Featured").length, outside:result.outside,
+    featured:cards.filter(i => i.focus?.name === "Featured").length, outside:result.outside, excludedCards:result.excludedCards,
     issuesHash:hash(cards.map(i => [i.id,i.content.closed,i.status?.name,i.focus?.name]).sort())};
   const progress = progressReview(p.items,rows,previous,daily);
-  return {...result, stats, progress, statusSync:statusPlan(p,rows,previous?.statusBase), writable:p.writable, daily:daily ? catalog(p) : undefined};
+  return {...result, stats, progress, statusSync:statusPlan(p,rows,previous?.statusBase,p.excluded), writable:p.writable, daily:daily ? catalog(p) : undefined};
 }
 
 // 直前に全件を再取得。GitHub の自動追加と競合した場合は何もしない。
@@ -455,12 +477,23 @@ function selfTest() {
     assert.throws(()=>attach(p.pending[0],null,()=>({...current(),writable:false}),assert.fail),/権限不足/);
   }
   const repos = [...allowed].map(([id,name])=>({id,nameWithOwner:owner+"/"+name,visibility:"PUBLIC"}));
+  assert.deepEqual(splitRepos(repos),{active:repos,excluded:new Set()});
   checkRepos(repos);
+  assert.throws(()=>splitRepos([...repos, {id:"new"}]),/連携先/);
   assert.throws(()=>checkRepos([...repos, {id:"new"}]),/連携先/);
-  assert.throws(()=>checkRepos([{...repos[0],nameWithOwner:owner+"/other"},...repos.slice(1)]),/名前/);
-  assert.throws(()=>checkRepos(repos.slice(1)),/連携先/);
-  assert.throws(()=>checkRepos([{...repos[0],visibility:"PRIVATE"},...repos.slice(1)]),/公開範囲/);
+  assert.throws(()=>splitRepos([{...repos[0],nameWithOwner:owner+"/other"},...repos.slice(1)]),/名前/);
+  // Private 化と取得不能は対象外として吸収し、厳密な照合では構成の変化として止める。
+  for (const variant of [[{...repos[0],visibility:"PRIVATE"},...repos.slice(1)], repos.slice(1)]) {
+    const split = splitRepos(variant);
+    assert.equal(split.active.length,repos.length-1);
+    assert.deepEqual(split.excluded,new Set([repos[0].id]));
+    assert.throws(()=>checkRepos(variant),/連携先/);
+  }
   checkRepos(publicOnly([...repos,{id:"new",visibility:"PRIVATE"}]));
+  // 対象外の連携先のカードは同期も競合判定もせず、件数だけを分けて数える。
+  assert.deepEqual(compare([card],[],null,undefined,new Set([repo])),
+    {pending:[],conflicts:[],archivedClosed:[],outside:0,excludedCards:1});
+  assert.throws(()=>compare([card],[]),/元案件/);
   const one = {nodes:[{id:"a"}],totalCount:2,pageInfo:{hasNextPage:true,endCursor:"c"}};
   assert.throws(()=>collect(one,()=>one),/ページ送り/);
   assert.equal(collect(one,()=>({...one,nodes:[{id:"b"}],pageInfo:{hasNextPage:false}})).length,2);
@@ -524,6 +557,9 @@ function selfTest() {
     }
   }
   const baseline = check(pair(stages[1],stages[1])).nextBase;
+  // 対象外の連携先のカードは同期せず、一致点だけを保持する。
+  assert.deepEqual(statusPlan({field,items:[pair(stages[0],stages[1])]},[linkedIssue],baseline,new Set([repo])),
+    {matched:0,held:[],changes:[],nextBase:baseline});
   const bothChanged = pair(stages[2],stages[3]);
   const conflict = statusPlan({field,items:[bothChanged]},[linkedIssue],baseline);
   const repeat = statusPlan({field,items:[bothChanged]},[linkedIssue],conflict.nextBase);

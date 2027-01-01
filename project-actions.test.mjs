@@ -191,9 +191,19 @@ test("一時的な読み取り失敗や同じカードの競合が続けば書�
   }
 });
 
+test("対象外の連携先があれば alert にし、件数だけをログへ出す",()=>{
+  const lines=[];
+  const ops={...fake,inspect:()=>({...result,stats:{excludedPrivate:2}}),log:x=>lines.push(x)};
+  const r=reconcile(state,true,ops);
+  assert(r.alert);
+  assert(lines.some(x=>x.includes("excludedPrivate=2")));
+});
+
 test("公開ログには既知の分類だけを通し、応答や本文を含む例外は伏せる",()=>{
   assert.equal(publicReason(Error(readError)),readError);
   assert.equal(publicReason(Error("適用直前に候補が変化しました")),"candidate changed");
+  assert.equal(publicReason(Error("連携先の構成が変わりました")),"linked repositories changed");
+  assert.equal(publicReason(Error("連携先の識別子・名前・公開範囲が変わりました")),"linked repository identity changed");
   for (const msg of [readError+" extra","extra 再照合してください","extra\n::warning::pending"]) {
     assert.equal(publicReason(Error(msg)),"check credentials, API, project configuration or encrypted baseline");
   }

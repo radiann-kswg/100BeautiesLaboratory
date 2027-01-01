@@ -139,14 +139,14 @@ export function reconcile(state, apply, ops=live) {
     for (const change of r.statusSync.changes) ops.readPair(change);
   }
   const {stats,daily,statusSync:s}=r;
-  ops.log(["linked="+stats.linked,"history="+stats.history,"openIssues="+stats.openIssues,
+  ops.log(["linked="+stats.linked,"excludedPrivate="+(stats.excludedPrivate??0),"history="+stats.history,"openIssues="+stats.openIssues,
     "openPRs="+stats.openPRs,count("pending",r.pending),"added="+added,"restored="+restored,
     "matched="+s.matched,count("changes",s.changes),count("held",s.held),
     "issueToProject="+toProject,"projectToIssue="+toIssue,"drafts="+daily.drafts,
     "incomplete="+daily.incomplete,"duplicates="+daily.duplicateTitles,
     count("missingViews",daily.missingViews),"viewsChanged="+(state.daily.viewHash!==daily.viewHash),
     "draftsChanged="+(state.daily.draftHash!==daily.draftHash)].join(" "));
-  const alert = s.held.length || daily.incomplete || daily.duplicateTitles || daily.missingViews.length;
+  const alert = s.held.length || daily.incomplete || daily.duplicateTitles || daily.missingViews.length || stats.excludedPrivate;
   return {alert:!!alert, next:compact({...state, statusBase:s.nextBase,archivedClosed:r.archivedClosed,daily})};
 }
 
@@ -163,7 +163,9 @@ export function publicReason(err) {
     ["GitHub の応答が不完全です","incomplete API response"],
     ["確認中に元案件が変化しました","source changed"],
     ["閲覧不能または重複カードがあります","unavailable or duplicate card"],
-    ["Status 更新後の照合に失敗しました","status verification"]
+    ["Status 更新後の照合に失敗しました","status verification"],
+    ["連携先の構成が変わりました","linked repositories changed"],
+    ["連携先の識別子・名前・公開範囲が変わりました","linked repository identity changed"]
   ]);
   return known.get(message)??"check credentials, API, project configuration or encrypted baseline";
 }
