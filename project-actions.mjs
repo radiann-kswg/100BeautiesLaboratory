@@ -165,6 +165,9 @@ export function publicReason(err) {
     ["閲覧不能または重複カードがあります","unavailable or duplicate card"],
     ["Status 更新後の照合に失敗しました","status verification"],
     ["連携先の構成が変わりました","linked repositories changed"],
+    ["連携先を取得できません","incomplete linked repositories"],
+    ["連携先の再取得に失敗しました","linked repository recheck failed"],
+    ["同期対象が変化しました","candidate changed"],
     ["連携先の識別子・名前・公開範囲が変わりました","linked repository identity changed"]
   ]);
   return known.get(message)??"check credentials, API, project configuration or encrypted baseline";
@@ -192,7 +195,7 @@ function main() {
   const result=reconcile(previous.state,apply);
   if (apply) save(previous,result.next,key);
   if (result.alert) {
-    console.error("::error::Check held statuses or catalog differences. No changes to affected items.");
+    console.error("::error::Check excludedPrivate, held statuses or catalog differences. No changes to affected items.");
     process.exitCode=3;
   }
 }

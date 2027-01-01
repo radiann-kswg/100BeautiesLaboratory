@@ -199,10 +199,29 @@ test("対象外の連携先があれば alert にし、件数だけをログへ�
   assert(lines.some(x=>x.includes("excludedPrivate=2")));
 });
 
+test("一部が対象外でも公開案件は同期し、対象外の一致点と警告を残す",()=>{
+  const active = {item:"PVTI_active",option:"08afe404"};
+  const nextBase = {...base,I_active:active};
+  const partial = {stats:{linked:15,excludedPrivate:1}};
+  const {ops,writes,logs}=scenario([
+    {...partial,statusSync:{...result.statusSync,changes:[{write:"project"}]}},
+    {...partial,statusSync:{...result.statusSync,nextBase}}
+  ]);
+  ops.syncOne=x=>{writes.push(x.write);return true};
+  const r=reconcile(state,true,ops);
+  assert.deepEqual(writes,["project"]);
+  assert(r.alert);
+  assert.deepEqual(r.next.statusBase,nextBase);
+  assert.match(logs.at(-1),/linked=15 excludedPrivate=1 .*issueToProject=1 projectToIssue=0/);
+});
+
 test("公開ログには既知の分類だけを通し、応答や本文を含む例外は伏せる",()=>{
   assert.equal(publicReason(Error(readError)),readError);
   assert.equal(publicReason(Error("適用直前に候補が変化しました")),"candidate changed");
   assert.equal(publicReason(Error("連携先の構成が変わりました")),"linked repositories changed");
+  assert.equal(publicReason(Error("連携先を取得できません")),"incomplete linked repositories");
+  assert.equal(publicReason(Error("連携先の再取得に失敗しました")),"linked repository recheck failed");
+  assert.equal(publicReason(Error("同期対象が変化しました")),"candidate changed");
   assert.equal(publicReason(Error("連携先の識別子・名前・公開範囲が変わりました")),"linked repository identity changed");
   for (const msg of [readError+" extra","extra 再照合してください","extra\n::warning::pending"]) {
     assert.equal(publicReason(Error(msg)),"check credentials, API, project configuration or encrypted baseline");
